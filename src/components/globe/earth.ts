@@ -66,14 +66,21 @@ interface Flight {
   start: number;
   duration: number;
   lift: number;
+  ease: (t: number) => number;
 }
 
 const FOCUS_DIST = 3.2;
 const MIN_DIST = 1.8;
 const MAX_DIST = 6.5;
 const MAX_PITCH = 80 * DEG;
+const PITCH_GIVE = 8 * DEG; // how far past the tilt limit a drag can stretch the globe
+const DIST_GIVE = 0.35; // and how far past the zoom limits a pinch can
 const SPIN = 0.05; // idle rotation, rad/s
-const KEY_STEP = 12 * DEG; // rotation per arrow-key press
+const KEY_TURN = 70 * DEG; // rotation while an arrow key is held, rad/s
+const KEY_ZOOM = 0.9; // zoom while + or − is held: e-foldings of distance per second
+const KEY_RAMP = 0.08; // time constant, in seconds, of a held key coming up to that speed
+const COAST = 3.5; // how fast a flick, or a released key, dies away (per second)
+const SETTLE = 14; // how fast a stretch past a limit springs back (per second)
 const HALO_RADIUS = 1.12;
 const LIGHT = new Vector3(-0.5, 0.55, 0.67).normalize();
 
@@ -139,7 +146,65 @@ const haloFragment = /* glsl */ `
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const wrapAngle = (a: number) => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
-const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+// A CSS cubic-bezier(x1, y1, x2, y2) as a function of time, so the globe moves on the same curves as the page.
+function cubicBezier(x1: number, y1: number, x2: number, y2: number) {
+  const ax = 1 + 3 * (x1 - x2);
+  const bx = 3 * (x2 - 2 * x1);
+  const cx = 3 * x1;
+  const ay = 1 + 3 * (y1 - y2);
+  const by = 3 * (y2 - 2 * y1);
+  const cy = 3 * y1;
+  const x = (t: number) => ((ax * t + bx) * t + cx) * t;
+  return (progress: number) => {
+    if (progress <= 0) return 0;
+    if (progress >= 1) return 1;
+    // Newton's method for the curve parameter at this point in time, with bisection to fall back on.
+    let t = progress;
+    for (let i = 0; i < 8; i++) {
+      const slope = (3 * ax * t + 2 * bx) * t + cx;
+      if (Math.abs(slope) < 1e-6) break;
+      t -= (x(t) - progress) / slope;
+    }
+    if (!(t >= 0 && t <= 1) || Math.abs(x(t) - progress) > 1e-4) {
+      let lo = 0;
+      let hi = 1;
+      for (let i = 0; i < 24; i++) {
+        t = (lo + hi) / 2;
+        if (x(t) < progress) lo = t;
+        else hi = t;
+      }
+    }
+    return ((ay * t + by) * t + cy) * t;
+  };
+}
+
+// The two curves the whole site moves on (--ease-out in globals.css is the first).
+const easeOut = cubicBezier(0.23, 1, 0.32, 1); // a quick answer to a press
+const easeInOut = cubicBezier(0.77, 0, 0.175, 1); // travelling from one view to another
+
+// Rubber-banding, the way an iOS scroll view does it: pushed past a limit the value still follows the hand,
+// by less and less, and never further than `give`.
+const BAND = 0.55;
+
+function stretched(raw: number, lo: number, hi: number, give: number) {
+  const over = raw > hi ? raw - hi : raw < lo ? raw - lo : 0;
+  if (!over) return raw;
+  const shown = (Math.abs(over) * give * BAND) / (give + BAND * Math.abs(over));
+  return (over > 0 ? hi : lo) + Math.sign(over) * shown;
+}
+
+// The inverse: where the hand would have to be for the value now showing.
+function unstretched(shown: number, lo: number, hi: number, give: number) {
+  const over = shown > hi ? shown - hi : shown < lo ? shown - lo : 0;
+  if (!over) return shown;
+  const y = Math.min(Math.abs(over), give * 0.999);
+  return (over > 0 ? hi : lo) + (Math.sign(over) * (y * give)) / (BAND * (give - y));
+}
+
+const settle = (x: number, target: number, dt: number) =>
+  Math.abs(x - target) < 1e-4 ? target : target + (x - target) * Math.exp(-SETTLE * dt);
 
 export function createEarth(options: EarthOptions): Earth {
   const { canvas, reducedMotion, onFrame } = options;
@@ -188,8 +253,11 @@ export function createEarth(options: EarthOptions): Earth {
   const toCamera = new Vector3();
 
   const view: View = { yaw: yawFor(HOME.lon), pitch: HOME.lat * DEG, dist: HOME.dist };
-  const velocity = { yaw: 0, pitch: 0 };
+  // The speed the view moves at while nothing is holding it:
+  // yaw and pitch in rad/s, zoom in e-foldings of distance per second.
+  const velocity = { yaw: 0, pitch: 0, zoom: 0 };
   const pointers = new Map<number, { x: number; y: number }>();
+  const keys = new Set<string>(); // arrow and zoom keys currently held down
   let pinch: { span: number; dist: number } | null = null;
   let lastMove = 0;
   let flight: Flight | null = null;
@@ -198,7 +266,8 @@ export function createEarth(options: EarthOptions): Earth {
   // from then on it stays where they leave it.
   let handsOn = false;
   let spin = 0; // ramps auto-rotation up from rest
-  let nightTarget = earthUniforms.night.value;
+  let nightTarget = options.night ? 1 : 0;
+  let nightFade = nightTarget; // linear progress of the day/night cross-fade; the shader gets it eased
   let width = 0;
   let height = 0;
   let loaded = false;
@@ -258,27 +327,69 @@ export function createEarth(options: EarthOptions): Earth {
     raf = requestAnimationFrame(tick);
   }
 
+  const stop = () => {
+    velocity.yaw = velocity.pitch = velocity.zoom = 0;
+  };
+
+  const held = (plus: string, minus: string) => (keys.has(plus) ? 1 : 0) - (keys.has(minus) ? 1 : 0);
+
+  // Moves the view at its current speed. A view stretched past a limit is left alone: it is brought back below.
+  function coast(dt: number) {
+    view.yaw += velocity.yaw * dt;
+    if (Math.abs(view.pitch) <= MAX_PITCH) view.pitch = clamp(view.pitch + velocity.pitch * dt, -MAX_PITCH, MAX_PITCH);
+    if (view.dist >= MIN_DIST && view.dist <= MAX_DIST) {
+      view.dist = clamp(view.dist * Math.exp(velocity.zoom * dt), MIN_DIST, MAX_DIST);
+    }
+  }
+
   function tick(now: number) {
     raf = 0;
     const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
     last = now;
     let moving = false;
+    const touched = pointers.size > 0;
 
     if (flight) {
       const t = flight.duration ? Math.min(1, (now - flight.start) / flight.duration) : 1;
-      const e = ease(t);
+      const e = flight.ease(t);
       view.yaw = lerp(flight.from.yaw, flight.to.yaw, e);
       view.pitch = lerp(flight.from.pitch, flight.to.pitch, e);
       view.dist = lerp(flight.from.dist, flight.to.dist, e) + flight.lift * Math.sin(Math.PI * e);
       if (t >= 1) flight = null;
       moving = true;
-    } else if (pointers.size === 0 && Math.hypot(velocity.yaw, velocity.pitch) > 0.01) {
-      view.yaw += velocity.yaw * dt;
-      view.pitch = clamp(view.pitch + velocity.pitch * dt, -MAX_PITCH, MAX_PITCH);
-      const decay = Math.exp(-3.5 * dt);
+    } else if (!touched && keys.size) {
+      // A held key steers at a steady speed, reached within a few frames; it is not a scripted glide per press,
+      // which would restart on every key repeat and leave the globe crawling.
+      const k = 1 - Math.exp(-dt / KEY_RAMP);
+      velocity.yaw += (KEY_TURN * held('ArrowLeft', 'ArrowRight') - velocity.yaw) * k;
+      velocity.pitch += (KEY_TURN * held('ArrowUp', 'ArrowDown') - velocity.pitch) * k;
+      velocity.zoom += (KEY_ZOOM * held('-', '+') - velocity.zoom) * k;
+      coast(dt);
+      moving = true;
+    } else if (!touched && Math.hypot(velocity.yaw, velocity.pitch, velocity.zoom) > 0.01) {
+      // Let go, it coasts to a stop: the same after a flick of the pointer as after a key.
+      coast(dt);
+      const decay = Math.exp(-COAST * dt);
       velocity.yaw *= decay;
       velocity.pitch *= decay;
+      velocity.zoom *= decay;
       moving = true;
+    }
+
+    // Whatever a drag or a pinch left stretched past a limit springs back once it is let go.
+    if (!flight) {
+      const tilt = clamp(view.pitch, -MAX_PITCH, MAX_PITCH);
+      if (!touched && view.pitch !== tilt) {
+        view.pitch = settle(view.pitch, tilt, dt);
+        velocity.pitch = 0;
+        moving = true;
+      }
+      const dist = clamp(view.dist, MIN_DIST, MAX_DIST);
+      if (!pinch && view.dist !== dist) {
+        view.dist = settle(view.dist, dist, dt);
+        velocity.zoom = 0;
+        moving = true;
+      }
     }
 
     if (!handsOn && !focused && !reducedMotion) {
@@ -291,11 +402,12 @@ export function createEarth(options: EarthOptions): Earth {
       }
     }
 
-    const currentNight = earthUniforms.night.value;
-    if (currentNight !== nightTarget) {
-      const step = reducedMotion ? 1 : dt / 0.6;
-      earthUniforms.night.value =
-        nightTarget > currentNight ? Math.min(nightTarget, currentNight + step) : Math.max(nightTarget, currentNight - step);
+    // A change of light is not movement, so it cross-fades the same with reduced motion as without.
+    if (nightFade !== nightTarget) {
+      const step = dt / 0.5;
+      nightFade =
+        nightTarget > nightFade ? Math.min(nightTarget, nightFade + step) : Math.max(nightTarget, nightFade - step);
+      earthUniforms.night.value = smooth(nightFade);
       setTheme(earthUniforms.night.value);
       moving = true;
     }
@@ -305,18 +417,25 @@ export function createEarth(options: EarthOptions): Earth {
     else last = 0;
   }
 
-  function fly(to: View, duration?: number) {
+  // Flights between views ease in and out; `ease` is overridden for short moves that answer a button.
+  function fly(to: View, duration?: number, ease = easeInOut) {
     const turn = wrapAngle(to.yaw - view.yaw);
-    const target = { yaw: view.yaw + turn, pitch: clamp(to.pitch, -MAX_PITCH, MAX_PITCH), dist: to.dist };
+    const target = {
+      yaw: view.yaw + turn,
+      pitch: clamp(to.pitch, -MAX_PITCH, MAX_PITCH),
+      dist: clamp(to.dist, MIN_DIST, MAX_DIST),
+    };
     const arc = Math.hypot(turn * Math.cos((view.pitch + target.pitch) / 2), target.pitch - view.pitch);
     flight = {
       from: { ...view },
       to: target,
       start: performance.now(),
+      // Longer for a longer way round, so near and far places are reached at a similar pace.
       duration: reducedMotion ? 0 : (duration ?? 650 + 750 * Math.min(1, arc / Math.PI)),
       lift: Math.min(1.4, arc * 0.6),
+      ease,
     };
-    velocity.yaw = velocity.pitch = 0;
+    stop();
     requestFrame();
   }
 
@@ -341,16 +460,20 @@ export function createEarth(options: EarthOptions): Earth {
 
   function onPointerDown(e: PointerEvent) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Two fingers turn and pinch; a third landing mid-gesture is ignored, so it can't make the view jump.
+    if (pointers.size >= 2) return;
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) pinch = { span: span(), dist: view.dist };
+    if (pointers.size === 2) pinch = { span: span(), dist: unstretched(view.dist, MIN_DIST, MAX_DIST, DIST_GIVE) };
+    // Catching the globe mid-flight or mid-coast stops it where it is.
     flight = null;
-    velocity.yaw = velocity.pitch = 0;
+    stop();
     lastMove = e.timeStamp;
     takeOver();
     requestFrame();
   }
 
+  // While a pointer is down the globe is the pointer: no easing, the surface stays under the finger.
   function onPointerMove(e: PointerEvent) {
     const p = pointers.get(e.pointerId);
     if (!p) return;
@@ -359,13 +482,15 @@ export function createEarth(options: EarthOptions): Earth {
     p.x = e.clientX;
     p.y = e.clientY;
     if (pinch && pointers.size === 2) {
-      view.dist = clamp((pinch.dist * pinch.span) / span(), MIN_DIST, MAX_DIST);
+      view.dist = stretched((pinch.dist * pinch.span) / span(), MIN_DIST, MAX_DIST, DIST_GIVE);
     } else if (pointers.size === 1) {
       const k = radiansPerPixel();
       const dt = Math.max(8, e.timeStamp - lastMove) / 1000;
       lastMove = e.timeStamp;
       view.yaw += dx * k;
-      view.pitch = clamp(view.pitch + dy * k, -MAX_PITCH, MAX_PITCH);
+      // Tilting past the limit meets growing resistance instead of a wall.
+      const pull = unstretched(view.pitch, -MAX_PITCH, MAX_PITCH, PITCH_GIVE) + dy * k;
+      view.pitch = stretched(pull, -MAX_PITCH, MAX_PITCH, PITCH_GIVE);
       velocity.yaw = clamp(0.5 * velocity.yaw + (0.5 * dx * k) / dt, -4, 4);
       velocity.pitch = clamp(0.5 * velocity.pitch + (0.5 * dy * k) / dt, -4, 4);
     }
@@ -375,8 +500,9 @@ export function createEarth(options: EarthOptions): Earth {
   function onPointerUp(e: PointerEvent) {
     if (!pointers.delete(e.pointerId)) return;
     if (pointers.size < 2) pinch = null;
-    // No fling when the pointer was held still before release, or when the browser took over the gesture.
-    if (e.type === 'pointercancel' || e.timeStamp - lastMove > 90) velocity.yaw = velocity.pitch = 0;
+    // No fling when the pointer was held still before release, when the browser took over the gesture,
+    // or for visitors who asked for less motion: the globe then stays exactly where it was left.
+    if (e.type === 'pointercancel' || e.timeStamp - lastMove > 90 || reducedMotion) stop();
     requestFrame();
   }
 
@@ -384,28 +510,38 @@ export function createEarth(options: EarthOptions): Earth {
     if (!e.ctrlKey && !e.metaKey) return; // a plain wheel keeps scrolling the page
     e.preventDefault();
     flight = null;
+    velocity.zoom = 0;
     view.dist = clamp(view.dist * Math.exp(e.deltaY * 0.01), MIN_DIST, MAX_DIST);
     takeOver();
     requestFrame();
   }
 
-  // Arrow keys pan the view the way they do on a map: left shows what lies to the west.
+  // Arrow keys pan the view the way they do on a map (left shows what lies to the west); + and − zoom.
+  // The globe moves for as long as a key is held and coasts to a stop after it; see tick().
+  const STEERING = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '-']);
+  const keyOf = (e: KeyboardEvent) => (e.key === '=' ? '+' : e.key === '_' ? '-' : e.key);
+
   function onKeyDown(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const moves: Record<string, Partial<View>> = {
-      ArrowLeft: { yaw: view.yaw + KEY_STEP },
-      ArrowRight: { yaw: view.yaw - KEY_STEP },
-      ArrowUp: { pitch: view.pitch + KEY_STEP },
-      ArrowDown: { pitch: view.pitch - KEY_STEP },
-      '+': { dist: clamp(view.dist * 0.8, MIN_DIST, MAX_DIST) },
-      '=': { dist: clamp(view.dist * 0.8, MIN_DIST, MAX_DIST) },
-      '-': { dist: clamp(view.dist * 1.25, MIN_DIST, MAX_DIST) },
-    };
-    const move = moves[e.key];
-    if (!move) return;
+    const key = keyOf(e);
+    if (!STEERING.has(key)) return;
     e.preventDefault();
+    if (keys.has(key)) return; // auto-repeat of a key already held
+    keys.add(key);
+    flight = null;
     takeOver();
-    fly({ ...view, ...move }, 260);
+    requestFrame();
+  }
+
+  function onKeyUp(e: KeyboardEvent) {
+    if (!keys.delete(keyOf(e))) return;
+    if (reducedMotion && !keys.size) stop();
+    requestFrame();
+  }
+
+  // Focus moving away swallows the key-up, so let go of everything.
+  function onBlur() {
+    keys.clear();
   }
 
   function onContextLost(e: Event) {
@@ -419,6 +555,8 @@ export function createEarth(options: EarthOptions): Earth {
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('keydown', onKeyDown);
+  canvas.addEventListener('keyup', onKeyUp);
+  canvas.addEventListener('blur', onBlur);
   canvas.addEventListener('webglcontextlost', onContextLost);
 
   return {
@@ -469,7 +607,8 @@ export function createEarth(options: EarthOptions): Earth {
 
     zoomBy(factor) {
       takeOver();
-      fly({ ...view, dist: clamp(view.dist * factor, MIN_DIST, MAX_DIST) }, 350);
+      // A short step that answers a button: quick off the mark, then settling.
+      fly({ ...view, dist: clamp(view.dist * factor, MIN_DIST, MAX_DIST) }, 300, easeOut);
     },
 
     dispose() {
@@ -481,6 +620,8 @@ export function createEarth(options: EarthOptions): Earth {
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('keydown', onKeyDown);
+      canvas.removeEventListener('keyup', onKeyUp);
+      canvas.removeEventListener('blur', onBlur);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       textures.forEach((t) => t.dispose());
       earthGeometry.dispose();

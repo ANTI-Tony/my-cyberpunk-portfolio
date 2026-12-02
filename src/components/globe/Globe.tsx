@@ -12,7 +12,8 @@ interface GlobeProps {
   places: Place[];
   selected: string | null;
   onSelect: (id: string) => void;
-  onClose: () => void;
+  // Called by the reset control while a place is open; says whether it was worked from the keyboard.
+  onClose: (viaKeyboard: boolean) => void;
   labels: { zoomIn: string; zoomOut: string; reset: string; day: string; night: string; canvas: string };
 }
 
@@ -20,11 +21,18 @@ type Status = 'loading' | 'ready' | 'fallback';
 
 const NIGHT_KEY = 'earth-view';
 
+// With reduced motion the globe cuts to its new view instead of flying there; a short fade softens the cut.
+function softenCut(...layers: (HTMLElement | null)[]) {
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  layers.forEach((el) => el?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease' }));
+}
+
 // The WebGL globe. three.js is loaded on demand, so the page renders (and works) before it arrives;
 // until then, or without WebGL, the stage shows a still image of the globe.
 export default function Globe({ lang, places, selected, onSelect, onClose, labels }: GlobeProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const markersRef = useRef<HTMLDivElement>(null);
   const markerRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const earthRef = useRef<Earth | null>(null);
   const selectedRef = useRef(selected);
@@ -32,6 +40,8 @@ export default function Globe({ lang, places, selected, onSelect, onClose, label
   const [status, setStatus] = useState<Status>('loading');
   const [night, setNight] = useState(false);
   const nightRef = useRef(night);
+  // The pins pulse now and then to say they can be opened; once one has been, they have said it.
+  const [explored, setExplored] = useState(false);
 
   useEffect(() => {
     try {
@@ -125,24 +135,28 @@ export default function Globe({ lang, places, selected, onSelect, onClose, label
   useEffect(() => {
     const previous = selectedRef.current;
     selectedRef.current = selected;
+    if (selected) setExplored(true);
     const earth = earthRef.current;
     if (!earth) return;
     const place = places.find((p) => p.id === selected);
     if (place) {
       earth.flyTo(place);
+      softenCut(canvasRef.current, markersRef.current);
     } else if (previous) {
       if (resetRef.current) earth.home();
       else earth.release();
+      softenCut(canvasRef.current, markersRef.current);
     }
     resetRef.current = false;
   }, [selected, places]);
 
-  const reset = () => {
+  const reset = (viaKeyboard: boolean) => {
     if (selected) {
       resetRef.current = true;
-      onClose();
+      onClose(viaKeyboard);
     } else {
       earthRef.current?.home();
+      softenCut(canvasRef.current, markersRef.current);
     }
   };
 
@@ -157,12 +171,19 @@ export default function Globe({ lang, places, selected, onSelect, onClose, label
   };
 
   return (
-    <div className="globe" ref={stageRef} data-status={status} data-night={night ? '' : undefined}>
-      <div className="globe-poster" aria-hidden="true" />
+    <div
+      className="globe"
+      ref={stageRef}
+      data-status={status}
+      data-night={night ? '' : undefined}
+      data-explored={explored ? '' : undefined}
+    >
       {/* Drag, or focus it and use the arrow keys, to turn the globe. */}
       <canvas ref={canvasRef} className="globe-canvas" role="img" tabIndex={0} aria-label={labels.canvas} />
+      {/* The still sits over the canvas and hands over to it; see .globe-poster in globals.css. */}
+      <div className="globe-poster" aria-hidden="true" />
       {/* Pointer targets only; the place list beside the globe is the accessible way in. */}
-      <div className="globe-markers" aria-hidden="true">
+      <div className="globe-markers" aria-hidden="true" ref={markersRef}>
         {places.map((place, i) => (
           <button
             key={place.id}
@@ -195,7 +216,8 @@ export default function Globe({ lang, places, selected, onSelect, onClose, label
         >
           {night ? <Sun size={16} strokeWidth={1.75} aria-hidden /> : <Moon size={16} strokeWidth={1.75} aria-hidden />}
         </button>
-        <button type="button" aria-label={labels.reset} title={labels.reset} onClick={reset}>
+        {/* A click with no pointer behind it (Enter or Space on the focused button) reports detail 0. */}
+        <button type="button" aria-label={labels.reset} title={labels.reset} onClick={(e) => reset(e.detail === 0)}>
           <Compass size={16} strokeWidth={1.75} aria-hidden />
         </button>
       </div>

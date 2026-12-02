@@ -26,6 +26,20 @@ export default function SectionNav({ items, label }: { items: NavItem[]; label: 
     return () => observer.disconnect();
   }, []);
 
+  // In-page links glide to their section when clicked (scroll-behavior in globals.css), but land at once when
+  // followed from the keyboard, where the glide would only hold up the next keystroke. This covers every such
+  // link on the page, not just the ones rendered here. A click with no pointer behind it reports detail 0.
+  useEffect(() => {
+    const root = document.documentElement;
+    const onClick = (e: MouseEvent) => {
+      if (e.detail !== 0 || !(e.target as Element).closest?.('a[href^="#"]')) return;
+      root.style.scrollBehavior = 'auto';
+      requestAnimationFrame(() => requestAnimationFrame(() => root.style.removeProperty('scroll-behavior')));
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, []);
+
   return (
     <nav className="site-nav" aria-label={label}>
       {items.map((item) => (

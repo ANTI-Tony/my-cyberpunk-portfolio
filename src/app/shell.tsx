@@ -50,6 +50,9 @@ export function siteMetadata(lang: Lang): Metadata {
 export const siteViewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
+  // Lets the night sky run edge to edge on a notched phone held sideways;
+  // the gutters in globals.css keep the text clear of the cutout.
+  viewportFit: 'cover',
   themeColor: '#03050b',
   colorScheme: 'dark',
 };

@@ -1,4 +1,4 @@
-import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { ArrowUpRight, Github, GraduationCap, Linkedin, Mail, PenLine } from 'lucide-react';
 import Hero from './Hero';
 import SectionNav from './SectionNav';
@@ -82,8 +82,6 @@ function EntryBlock({ entry, lang }: { entry: Entry; lang: Lang }) {
   );
 }
 
-const step = (i: number) => ({ '--i': i }) as CSSProperties;
-
 export default function HomePage({ lang }: { lang: Lang }) {
   const t = ui[lang];
   const intro = about[lang];
@@ -129,7 +127,7 @@ export default function HomePage({ lang }: { lang: Lang }) {
           lang={lang}
           head={
             <>
-              <p className="eyebrow rise" style={step(0)}>
+              <p className="eyebrow">
                 {intro.eyebrow.split(' · ').map((part, i) => (
                   <Fragment key={part}>
                     {i > 0 && ' · '}
@@ -137,13 +135,13 @@ export default function HomePage({ lang }: { lang: Lang }) {
                   </Fragment>
                 ))}
               </p>
-              <h1 className="rise" style={step(1)}>
+              <h1>
                 {site.name} <span className="aka">({site.nickname})</span>
               </h1>
             </>
           }
           intro={
-            <div className="hero-intro rise" style={step(2)}>
+            <div className="hero-intro">
               <p className="lead">{intro.lead}</p>
               <p className="bio">{intro.bio}</p>
               <p className="status">{intro.status}</p>

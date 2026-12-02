@@ -22,8 +22,19 @@
   --body: var(--serif);
 
   --gutter: clamp(1.25rem, 5vw, 3rem);
+  /* On a notched phone held sideways the gutter widens to clear the cutout. */
+  --gutter-l: max(var(--gutter), env(safe-area-inset-left, 0px));
+  --gutter-r: max(var(--gutter), env(safe-area-inset-right, 0px));
   --label-col: 11rem;
   --header-h: 3.75rem;
+
+  /* Motion. Everything that moves on the page uses this one curve, and the globe's flights its in-out
+     counterpart (see earth.ts): the built-in keywords are too weak for movement, so plain `ease` is kept for
+     changes of colour and for cross-fades. Below it, the timings that recur; one-off ones sit with their rules. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --t-hover: 150ms; /* colour answering the pointer */
+  --t-press: 160ms; /* a control giving under a press */
+  --t-swap: 250ms; /* one view replacing another */
 }
 
 /* Chinese body copy is set in sans: system CJK serifs are uneven across platforms. */
@@ -42,10 +53,14 @@ html:lang(zh) {
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  /* Phones paint a grey flash over whatever is tapped; every link and control has its own pressed state instead. */
+  -webkit-tap-highlight-color: transparent;
   scroll-padding-top: calc(var(--header-h) + 1.5rem);
   background: var(--space);
 }
 
+/* In-page links glide to their section. Followed from the keyboard they land at once instead: SectionNav.tsx
+   switches this off for that one jump. */
 @media (prefers-reduced-motion: no-preference) {
   html {
     scroll-behavior: smooth;
@@ -80,14 +95,43 @@ body::before {
   position: fixed;
   inset: 0;
   z-index: -1;
+  /* The two nebulae fall off along an ease curve (the extra stops): a plain two-stop fade ends in a visible rim. */
   background:
     url('/space/stars-near.webp') 37% 13% / 1536px auto,
     url('/space/stars-far.webp') 0 0 / 1024px auto,
-    radial-gradient(70rem 42rem at 82% 18%, rgba(64, 92, 190, 0.16), transparent 70%),
-    radial-gradient(56rem 38rem at 8% 88%, rgba(118, 66, 150, 0.1), transparent 70%),
+    radial-gradient(
+      70rem 42rem at 82% 18%,
+      rgb(64 92 190 / 0.16),
+      rgb(64 92 190 / 0.148) 11.67%,
+      rgb(64 92 190 / 0.119) 23.33%,
+      rgb(64 92 190 / 0.08) 35%,
+      rgb(64 92 190 / 0.041) 46.67%,
+      rgb(64 92 190 / 0.012) 58.33%,
+      rgb(64 92 190 / 0) 70%
+    ),
+    radial-gradient(
+      56rem 38rem at 8% 88%,
+      rgb(118 66 150 / 0.1),
+      rgb(118 66 150 / 0.093) 11.67%,
+      rgb(118 66 150 / 0.074) 23.33%,
+      rgb(118 66 150 / 0.05) 35%,
+      rgb(118 66 150 / 0.026) 46.67%,
+      rgb(118 66 150 / 0.007) 58.33%,
+      rgb(118 66 150 / 0) 70%
+    ),
     linear-gradient(118deg, transparent 32%, rgba(150, 165, 215, 0.045) 47%, rgba(190, 180, 220, 0.06) 52%, rgba(150, 165, 215, 0.045) 57%, transparent 72%),
     var(--space);
   pointer-events: none;
+}
+
+/* Edges that fade into space use the same idea: seven stops along an ease curve, over the length --fade. */
+.site-header::before,
+.site-header::after,
+.globe-canvas {
+  --fade-stops:
+    transparent, rgb(0 0 0 / 0.074) calc(var(--fade) / 6), rgb(0 0 0 / 0.259) calc(var(--fade) / 3),
+    rgb(0 0 0 / 0.5) calc(var(--fade) / 2), rgb(0 0 0 / 0.741) calc(var(--fade) * 2 / 3),
+    rgb(0 0 0 / 0.926) calc(var(--fade) * 5 / 6), #000 var(--fade);
 }
 
 h1,
@@ -110,6 +154,27 @@ ol {
 a {
   color: inherit;
   text-decoration: none;
+  transition:
+    color var(--t-hover) ease,
+    opacity var(--t-press) var(--ease-out);
+}
+
+/* Pressed: a link dims the instant the pointer or finger goes down, and eases back when it lifts. */
+a:active {
+  opacity: 0.66;
+  transition-duration: 0s;
+}
+
+a,
+button {
+  /* Rules out double-tap zoom on controls, so a tap is acted on without the wait for a second one. */
+  touch-action: manipulation;
+}
+
+button {
+  /* A long press on a control shouldn't select its label. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 strong {
@@ -126,7 +191,8 @@ strong {
   width: 100%;
   max-width: 70rem;
   margin-inline: auto;
-  padding-inline: var(--gutter);
+  padding-left: var(--gutter-l);
+  padding-right: var(--gutter-r);
 }
 
 .mono {
@@ -141,7 +207,7 @@ strong {
 .skip-link {
   position: absolute;
   top: -4rem;
-  left: var(--gutter);
+  left: var(--gutter-l);
   z-index: 20;
   padding: 0.5rem 0.875rem;
   border-radius: 4px;
@@ -160,11 +226,41 @@ strong {
   position: sticky;
   top: 0;
   z-index: 10;
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper);
-  background: color-mix(in srgb, var(--paper) 86%, transparent);
-  -webkit-backdrop-filter: saturate(1.6) blur(14px);
-  backdrop-filter: saturate(1.6) blur(14px);
+}
+
+/* The bar is a sheet of dark frosted glass, not a strip with a rule under it: the page (and the globe)
+   pass beneath it. Two layers, both ending in an eased fade so there is no line where the bar stops:
+   the frost blurs what is behind the bar itself, and the shade over it reaches further down, so text
+   scrolling up dims first and only blurs once it is too faint to show doubled. */
+.site-header::before,
+.site-header::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  -webkit-mask-image: linear-gradient(to top, var(--fade-stops));
+  mask-image: linear-gradient(to top, var(--fade-stops));
+  pointer-events: none;
+}
+
+.site-header::before {
+  --fade: 0.75rem;
+  inset: 0 0 -0.75rem;
+  -webkit-backdrop-filter: saturate(1.6) blur(20px);
+  backdrop-filter: saturate(1.6) blur(20px);
+}
+
+.site-header::after {
+  --fade: 2rem;
+  inset: 0 0 -2rem;
+  background: rgb(3 5 11 / 0.76);
+  background: color-mix(in srgb, var(--space) 76%, transparent);
+}
+
+/* Where the browser can't blur what is behind, the shade alone has to keep the page from showing through. */
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .site-header::after {
+    background: rgb(3 5 11 / 0.92);
+  }
 }
 
 .site-bar {
@@ -193,28 +289,26 @@ strong {
 
 .site-nav a {
   position: relative;
-  padding-block: 0.375rem;
-  transition: color 0.2s ease;
+  padding-block: 0.75rem;
 }
 
+/* Marks the section being read. It changes as the page scrolls, many times a visit, so it only fades. */
 .site-nav a::after {
   content: '';
   position: absolute;
-  inset: auto 0 0;
+  inset: auto 0 0.375rem;
   height: 1px;
   background: currentColor;
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.25s ease;
+  opacity: 0;
+  transition: opacity var(--t-hover) ease;
 }
 
-.site-nav a:hover,
 .site-nav a[aria-current] {
   color: var(--ink);
 }
 
 .site-nav a[aria-current]::after {
-  transform: scaleX(1);
+  opacity: 1;
 }
 
 .site-tools {
@@ -227,20 +321,27 @@ strong {
 }
 
 .lang-switch {
+  position: relative;
+  padding: 0.375rem 0.625rem;
   border-radius: 999px;
   color: var(--ink-2);
   transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
+    color var(--t-hover) ease,
+    background-color var(--t-hover) ease,
+    transform var(--t-press) var(--ease-out);
 }
 
-.lang-switch {
-  padding: 0.375rem 0.625rem;
+/* Small controls keep their size on screen but answer to a 44px touch target. */
+.lang-switch::after {
+  content: '';
+  position: absolute;
+  inset: -0.5rem -0.25rem;
 }
 
-.lang-switch:hover {
-  background: var(--tint);
-  color: var(--ink);
+.lang-switch:active {
+  opacity: 1;
+  transform: scale(0.97);
+  transition-duration: var(--t-press);
 }
 
 /* ---------- Hero: introduction beside the globe ---------- */
@@ -273,18 +374,18 @@ strong {
   padding-top: clamp(1.25rem, 3vh, 2rem);
 }
 
-/* One screen tall, pinned under the header while the introduction scrolls past,
-   and running past the content column to the edge of the viewport. */
+/* One screen tall and pinned while the introduction scrolls past. It runs under the header, whose frost
+   blurs whatever part of the globe is behind it, and past the content column to the edge of the viewport. */
 .hero-globe {
   grid-area: globe;
   position: sticky;
-  top: var(--header-h);
+  top: 0;
   align-self: start;
-  height: calc(100svh - var(--header-h));
+  height: 100svh;
   min-height: 30rem;
-  margin-top: calc(-1 * var(--hero-top));
+  margin-top: calc(-1 * (var(--hero-top) + var(--header-h)));
   margin-bottom: calc(-1 * var(--hero-bottom));
-  margin-right: calc(-1 * (max(0px, (100vw - 70rem) / 2) + var(--gutter)));
+  margin-right: calc(-1 * (max(0px, (100vw - 70rem) / 2) + var(--gutter-r)));
 }
 
 .eyebrow {
@@ -366,18 +467,12 @@ h1 {
   align-items: center;
   gap: 0.45rem;
   padding-block: 0.125rem;
-  transition: color 0.2s ease;
 }
 
 .contact svg {
   flex: none;
   color: var(--ink-3);
-  transition: color 0.2s ease;
-}
-
-.contact a:hover,
-.contact a:hover svg {
-  color: var(--accent);
+  transition: color var(--t-hover) ease;
 }
 
 /* Place list under the introduction; the keyboard and screen-reader route to the globe. */
@@ -415,8 +510,14 @@ h1 {
   font: 500 0.8125rem/1.2 var(--sans);
   cursor: pointer;
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease;
+    border-color var(--t-hover) ease,
+    background-color var(--t-hover) ease,
+    transform var(--t-press) var(--ease-out);
+}
+
+/* Pressed: every control gives a little the moment it is touched, so the page is seen to have heard. */
+.places-list button:active {
+  transform: scale(0.97);
 }
 
 .places-list button::before {
@@ -430,11 +531,6 @@ h1 {
 .places-list button span {
   font-weight: 400;
   color: var(--ink-3);
-}
-
-.places-list button:hover {
-  border-color: var(--ink-3);
-  background: var(--tint);
 }
 
 .globe-hint {
@@ -459,6 +555,7 @@ h1 {
 
 .place-back,
 .place-step button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -470,12 +567,29 @@ h1 {
   font: inherit;
   cursor: pointer;
   transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
+    color var(--t-hover) ease,
+    background-color var(--t-hover) ease,
+    transform var(--t-press) var(--ease-out);
+}
+
+/* 44px touch targets around controls that are drawn smaller. */
+.place-back::after,
+.place-step button::after {
+  content: '';
+  position: absolute;
+  inset: -0.5rem 0;
+}
+
+.place-step button::after {
+  inset: -0.5rem;
 }
 
 .place-back {
   margin-left: -0.625rem;
+}
+
+.place-back:active {
+  transform: scale(0.97);
 }
 
 .place-step {
@@ -489,10 +603,8 @@ h1 {
   padding: 0.4rem;
 }
 
-.place-back:hover,
-.place-step button:hover {
-  background: var(--tint);
-  color: var(--ink);
+.place-step button:active {
+  transform: scale(0.95);
 }
 
 .place-meta {
@@ -537,9 +649,11 @@ h1 {
   position: absolute;
   inset: 0;
   container-type: size;
+  isolation: isolate;
 }
 
 .globe-canvas {
+  --fade: min(3rem, 6cqw);
   position: absolute;
   inset: 0;
   display: block;
@@ -548,15 +662,12 @@ h1 {
   cursor: grab;
   opacity: 0;
   touch-action: pan-y;
-  transition: opacity 0.9s ease;
-  /* Zoomed in, the globe overflows the stage: fade its edges into space rather than cutting them off. */
-  -webkit-mask-image:
-    linear-gradient(to right, transparent, #000 min(3rem, 6%)),
-    linear-gradient(to top, transparent, #000 3rem);
+  transition: opacity 400ms ease;
+  /* Zoomed in, the globe overflows the stage: fade its left and lower edges into space rather than cutting
+     them off. (Its top runs out under the header.) */
+  -webkit-mask-image: linear-gradient(to right, var(--fade-stops)), linear-gradient(to top, var(--fade-stops));
   -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(to right, transparent, #000 min(3rem, 6%)),
-    linear-gradient(to top, transparent, #000 3rem);
+  mask-image: linear-gradient(to right, var(--fade-stops)), linear-gradient(to top, var(--fade-stops));
   mask-composite: intersect;
 }
 
@@ -573,7 +684,11 @@ h1 {
   cursor: grabbing;
 }
 
-/* A still of the globe in its home view: shown while three.js and the imagery load, and without WebGL. */
+/* A still of the globe in its home view: shown while three.js and the imagery load, and without WebGL.
+   It lies over the canvas and hands over by cross-fading. `plus-lighter` adds the two layers' light, and
+   their opacities always sum to one, so the picture stays whole throughout: an ordinary cross-fade of two
+   translucent layers lets the sky show through the globe halfway. Once faded it is hidden, so nothing
+   is left blending over the canvas. */
 .globe-poster {
   position: absolute;
   inset: 0;
@@ -581,7 +696,11 @@ h1 {
   aspect-ratio: 1;
   margin: auto;
   background: url('/earth/poster-day.webp') center / contain no-repeat;
-  transition: opacity 0.9s ease;
+  mix-blend-mode: plus-lighter;
+  pointer-events: none;
+  transition:
+    opacity 400ms ease,
+    visibility 0s;
 }
 
 .globe[data-night] .globe-poster {
@@ -594,6 +713,8 @@ h1 {
 
 .globe[data-status='ready'] .globe-poster {
   opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s, 400ms;
 }
 
 .globe-markers {
@@ -631,9 +752,11 @@ h1 {
   box-shadow:
     0 0 0 2.5px var(--pin),
     0 1px 6px rgba(0, 0, 0, 0.45);
-  transition: transform 0.2s ease;
+  transition: transform var(--t-press) var(--ease-out);
 }
 
+/* A ring around the pin. It marks the place that is open; until the visitor has opened one, it also
+   pulses now and then to say the pins can be opened (see "Motion" below). */
 .marker-dot::after {
   content: '';
   position: absolute;
@@ -641,8 +764,18 @@ h1 {
   border: 1.5px solid var(--pin);
   border-radius: 50%;
   opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
 }
 
+.marker[data-selected] .marker-dot::after {
+  opacity: 0.9;
+  transform: none;
+}
+
+/* The label is part of the pin: clicking the name opens the place too. */
 .marker-label {
   position: absolute;
   top: 50%;
@@ -650,22 +783,28 @@ h1 {
   padding: 0.3rem 0.55rem;
   border-radius: 4px;
   background: rgba(17, 17, 15, 0.72);
+  /* A hairline of light, so the label keeps an edge over dark ocean. */
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   color: #fff;
   font: 500 0.75rem/1 var(--sans);
   white-space: nowrap;
   transform: translateY(-50%);
-  transition: background-color 0.2s ease;
-  pointer-events: none;
+  transform-origin: 0 50%;
+  transition:
+    background-color var(--t-hover) ease,
+    transform var(--t-press) var(--ease-out);
 }
 
-.marker:hover .marker-dot,
-.marker[data-selected] .marker-dot {
-  transform: scale(1.25);
-}
-
-.marker:hover .marker-label,
 .marker[data-selected] .marker-label {
   background: var(--pin);
+}
+
+.marker:active .marker-dot {
+  transform: scale(0.9);
+}
+
+.marker:active .marker-label {
+  transform: translateY(-50%) scale(0.97);
 }
 
 .globe-controls {
@@ -678,7 +817,7 @@ h1 {
   gap: 0.375rem;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.6s ease;
+  transition: opacity 300ms var(--ease-out);
 }
 
 .globe[data-status='ready'] .globe-controls {
@@ -686,27 +825,42 @@ h1 {
   pointer-events: auto;
 }
 
+/* Floating glass over the globe: lit along its top edge and lifted by a soft shadow, not drawn with an outline. */
 .globe-controls button {
+  position: relative;
   display: grid;
   place-items: center;
   width: 2.25rem;
   height: 2.25rem;
   padding: 0;
-  border: 1px solid var(--rule);
+  border: 0;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--paper) 88%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: rgb(6 9 18 / 0.62);
+  background: color-mix(in srgb, var(--paper) 62%, transparent);
+  -webkit-backdrop-filter: saturate(1.6) blur(12px);
+  backdrop-filter: saturate(1.6) blur(12px);
+  box-shadow:
+    inset 0 0 0 1px rgba(232, 236, 244, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 4px 14px rgba(0, 0, 0, 0.32);
   color: var(--ink-2);
   cursor: pointer;
   transition:
-    color 0.2s ease,
-    border-color 0.2s ease;
+    color var(--t-hover) ease,
+    background-color var(--t-hover) ease,
+    transform var(--t-press) var(--ease-out);
 }
 
-.globe-controls button:hover {
-  border-color: var(--ink-3);
-  color: var(--ink);
+/* 44px touch target. */
+.globe-controls button::after {
+  content: '';
+  position: absolute;
+  inset: -0.25rem;
+  border-radius: 50%;
+}
+
+.globe-controls button:active {
+  transform: scale(0.95);
 }
 
 /* ---------- Sections: label in the margin, content beside it ---------- */
@@ -743,15 +897,11 @@ h1 {
   font-size: 0.75rem;
   line-height: 1.4;
   color: var(--ink-3);
-  transition: color 0.2s ease;
 }
 
-.section-note:hover {
-  color: var(--accent);
-}
-
+/* About 65 characters of running text to the line (75 or so once the narrower letters are counted). */
 .section-body {
-  max-width: 46rem;
+  max-width: 65ch;
 }
 
 .section-body > p {
@@ -800,14 +950,6 @@ h1 {
   text-wrap: pretty;
 }
 
-.pub-title a {
-  transition: color 0.2s ease;
-}
-
-.pub-title a:hover {
-  color: var(--accent);
-}
-
 .pub-authors {
   margin-top: 0.45rem;
   font-family: var(--serif);
@@ -852,11 +994,9 @@ h1 {
   padding-bottom: 0.1rem;
   border-bottom: 1px solid var(--accent-line);
   color: var(--accent);
-  transition: border-color 0.2s ease;
-}
-
-.pub-links a:hover {
-  border-bottom-color: currentColor;
+  transition:
+    border-color var(--t-hover) ease,
+    opacity var(--t-press) var(--ease-out);
 }
 
 /* ---------- Experience, projects, education ---------- */
@@ -992,11 +1132,9 @@ h1 {
   padding-bottom: 0.1rem;
   border-bottom: 1px solid var(--accent-line);
   color: var(--accent);
-  transition: border-color 0.2s ease;
-}
-
-.text-link:hover {
-  border-bottom-color: currentColor;
+  transition:
+    border-color var(--t-hover) ease,
+    opacity var(--t-press) var(--ease-out);
 }
 
 /* ---------- Footer ---------- */
@@ -1019,21 +1157,55 @@ h1 {
   gap: 0.5rem 1.5rem;
 }
 
-.footer-links a {
-  transition: color 0.2s ease;
-}
-
-.footer-links a:hover {
-  color: var(--ink);
-}
-
 .footer-credit {
   flex-basis: 100%;
   font-size: 0.75rem;
 }
 
-.footer-credit a:hover {
-  color: var(--ink);
+/* ---------- Hover ---------- */
+
+/* Only where there is a pointer that can hover. A touch screen fakes hover on tap and leaves it stuck
+   until the next tap elsewhere; there, the pressed states above are the feedback. */
+@media (hover: hover) and (pointer: fine) {
+  .site-nav a:hover,
+  .footer-links a:hover,
+  .footer-credit a:hover {
+    color: var(--ink);
+  }
+
+  .lang-switch:hover,
+  .place-back:hover,
+  .place-step button:hover {
+    background: var(--tint);
+    color: var(--ink);
+  }
+
+  .contact a:hover,
+  .contact a:hover svg,
+  .section-note:hover,
+  .pub-title a:hover {
+    color: var(--accent);
+  }
+
+  .pub-links a:hover,
+  .text-link:hover {
+    border-bottom-color: currentColor;
+  }
+
+  .places-list button:hover {
+    border-color: var(--ink-3);
+    background: var(--tint);
+  }
+
+  .marker:hover .marker-label {
+    background: var(--pin);
+  }
+
+  .globe-controls button:hover {
+    background: rgb(6 9 18 / 0.8);
+    background: color-mix(in srgb, var(--paper) 80%, transparent);
+    color: var(--ink);
+  }
 }
 
 /* ---------- Chinese typography ---------- */
@@ -1071,37 +1243,170 @@ html:lang(zh) .entry-role {
 
 /* ---------- Motion ---------- */
 
-@media (prefers-reduced-motion: no-preference) {
-  .rise {
-    animation: rise 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-    animation-delay: calc(var(--i, 0) * 90ms);
-  }
+/* Page load. The name leads; the introduction and the places follow in a short wave, 120ms and then 80ms
+   apart, each travelling a little less than the one before. The line above the name only fades.
+   Everything can be read and clicked from the first frame it is visible. */
+.hero-head .eyebrow {
+  animation: fade-in 400ms var(--ease-out) both;
+}
 
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(12px);
+.hero-head h1 {
+  --rise: 12px;
+  animation: rise-in 600ms var(--ease-out) both;
+}
+
+.hero-home[data-enter='load'] > .hero-intro {
+  --rise: 8px;
+  animation: rise-in 500ms var(--ease-out) 120ms both;
+}
+
+.hero-home[data-enter='load'] > .places {
+  --rise: 6px;
+  animation: rise-in 500ms var(--ease-out) 200ms both;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise));
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* One view replacing another beside the globe: a place card for the introduction, or one place for the next.
+   The view coming in starts from the state given below (Hero.tsx says which); the one going out just goes.
+   A change made from the keyboard, or hard on the heels of the last one, is marked 'none' and lands at once. */
+.swap {
+  transition:
+    opacity var(--t-swap) var(--ease-out),
+    transform var(--t-swap) var(--ease-out),
+    filter var(--t-swap) var(--ease-out);
+}
+
+@starting-style {
+  .swap[data-enter='rise'],
+  .swap[data-enter='next'],
+  .swap[data-enter='prev'],
+  .swap[data-enter='fade'] {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    /* Opening or closing a place: the new view rises into position. */
+    .swap[data-enter='rise'] {
+      transform: translateY(8px);
+    }
+
+    /* Stepping between places: the next one arrives from the side it was stepped to, a short way and slightly
+       soft, which reads as one thing changing instead of two things swapping. */
+    .swap[data-enter='next'] {
+      transform: translateX(8px);
+      filter: blur(2px);
+    }
+
+    .swap[data-enter='prev'] {
+      transform: translateX(-8px);
+      filter: blur(2px);
+    }
+
+    .swap[data-enter='fade'] {
+      filter: blur(2px);
     }
   }
 
-  .place-card {
-    animation: rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  /* The pins' invitation: a ring spreads from each one, first after a few seconds and then about every seven.
+     It ends for good once a place has been opened, and holds off while the globe is being dragged. */
+  .globe:not([data-explored]) .marker-dot::after {
+    animation: beacon 7.2s var(--ease-out) 2.5s infinite;
   }
 
-  .marker-dot::after {
-    animation: pulse 2.8s ease-out infinite;
+  .globe:has(.globe-canvas:active) .marker-dot::after {
+    animation: none;
   }
 
-  @keyframes pulse {
-    from {
+  @keyframes beacon {
+    0% {
       opacity: 0.9;
       transform: scale(0.5);
     }
 
-    to {
+    17%,
+    100% {
       opacity: 0;
       transform: scale(2.2);
     }
+  }
+}
+
+/* Reduced motion: the wave collapses into one fade, with no delays and nothing travelling. */
+@media (prefers-reduced-motion: reduce) {
+  .hero-head h1,
+  .hero-home[data-enter='load'] > .hero-intro,
+  .hero-home[data-enter='load'] > .places {
+    animation: fade-in 400ms var(--ease-out) both;
+  }
+}
+
+/* ---------- Transparency and contrast preferences ---------- */
+
+/* Asked for less transparency: the glass turns solid and stops blurring what is behind it. */
+@media (prefers-reduced-transparency: reduce) {
+  .site-header::before {
+    display: none;
+  }
+
+  .site-header::after {
+    background: var(--space);
+  }
+
+  .globe-controls button {
+    background: var(--paper);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .marker-label {
+    background: #11110f;
+  }
+}
+
+/* Asked for more contrast: solid surfaces with a drawn edge, and brighter secondary text. */
+@media (prefers-contrast: more) {
+  :root {
+    --ink-2: #d3d9e4;
+    --ink-3: #b6bfce;
+    --rule: rgba(232, 236, 244, 0.42);
+  }
+
+  .site-header::before {
+    display: none;
+  }
+
+  .site-header::after {
+    inset: 0;
+    border-bottom: 1px solid var(--rule);
+    background: var(--space);
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .globe-controls button {
+    background: var(--paper);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px var(--ink-3);
+  }
+
+  .marker-label {
+    background: #11110f;
+    box-shadow: inset 0 0 0 1px var(--ink-3);
   }
 }
 
@@ -1150,27 +1455,47 @@ html:lang(zh) .entry-role {
     top: auto;
     min-height: 0;
     height: min(calc(100vw + 2.5rem), 37rem);
-    margin: 0.75rem calc(-1 * var(--gutter)) 0;
+    margin: 0.75rem calc(-1 * var(--gutter-r)) 0 calc(-1 * var(--gutter-l));
+    /* Opening a place scrolls the globe up to the header. It stops flush against it, not the usual 1.5rem
+       short, so the tail of the name above doesn't hang out from under the bar. */
+    scroll-margin-top: -1.5rem;
   }
 
+  /* In a row here, spaced so that their 44px touch targets meet without overlapping. */
   .globe-controls {
     flex-direction: row;
-    right: var(--gutter);
+    gap: 0.5rem;
+    right: var(--gutter-r);
     bottom: 0.25rem;
-  }
-
-  .globe-controls button {
-    width: 2rem;
-    height: 2rem;
   }
 
   .hero-body {
     padding-top: 0.75rem;
   }
 
+  /* The stage is a band across the page here, so it is the top and bottom edges that fade. */
   .globe-canvas {
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
-    mask-image: linear-gradient(to bottom, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
+    --fade: 2.5rem;
+    -webkit-mask-image: linear-gradient(to bottom, var(--fade-stops)), linear-gradient(to top, var(--fade-stops));
+    mask-image: linear-gradient(to bottom, var(--fade-stops)), linear-gradient(to top, var(--fade-stops));
+  }
+}
+
+/* Touch screens: the place buttons keep their size but answer to a 44px-tall target, and the rows move
+   apart just enough that those targets meet without overlapping. */
+@media (pointer: coarse) {
+  .places-list {
+    row-gap: 0.875rem;
+  }
+
+  .places-list button {
+    position: relative;
+  }
+
+  .places-list button::after {
+    content: '';
+    position: absolute;
+    inset: -0.4375rem 0;
   }
 }
 
@@ -1204,8 +1529,9 @@ html:lang(zh) .entry-role {
     display: none;
   }
 
-  .rise {
-    animation: none;
+  .hero-head *,
+  .hero-home > * {
+    animation: none !important;
   }
 
   .hero-grid {
